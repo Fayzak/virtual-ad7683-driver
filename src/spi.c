@@ -78,6 +78,10 @@ static void ad7683_spi_controller_exit(void)
 static int ad7683_probe(struct spi_device *spi)
 {
 	struct spi_message msg, short_msg;
+	/*
+	Результат занимает 16 бит, а полный обмен на рисунке занимает 24 такта. 
+	Если контроллер сохраняет по одному биту за такт, для записи всех 24 позиций нужны 3 байта.
+	*/
 	struct spi_transfer trf = { .len = 2 };
 	struct spi_transfer short_trf = { .len = 1 };
 	u8 *bytes;

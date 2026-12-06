@@ -11,6 +11,20 @@
 
 static struct ad7683_device driver_device;
 
+static void ad7683_publish_sample(struct ad7683_device *dev, u16 sample)
+{
+	struct adc_client *client;
+	unsigned long flags;
+
+	atomic64_inc(&dev->samples_generated);
+
+	spin_lock_irqsave(&dev->clients_spinlock, flags);
+	list_for_each_entry(client, &dev->clients, list) {
+		adc_client_push(client, sample);
+	}
+	spin_unlock_irqrestore(&dev->clients_spinlock, flags);
+}
+
 static u16 generate_sample(struct ad7683_device *dev)
 {
 	u16 sample = dev->next_sample;
@@ -24,17 +38,9 @@ static enum hrtimer_restart timer_callback(struct hrtimer *timer)
 {
 	struct ad7683_device *dev =
 		container_of(timer, struct ad7683_device, timer);
-	struct adc_client *client;
-	unsigned long flags;
 	u16 sample = generate_sample(dev);
 
-	atomic64_inc(&dev->samples_generated);
-
-	spin_lock_irqsave(&dev->clients_spinlock, flags);
-	list_for_each_entry(client, &dev->clients, list) {
-		adc_client_push(client, sample);
-	}
-	spin_unlock_irqrestore(&dev->clients_spinlock, flags);
+	ad7683_publish_sample(dev, sample);
 
 	hrtimer_forward_now(timer, dev->sample_period);
 	return HRTIMER_RESTART;
