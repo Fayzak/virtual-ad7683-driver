@@ -1,15 +1,17 @@
 #include <linux/err.h>
 #include <linux/init.h>
+#include <linux/limits.h>
 #include <linux/module.h>
+#include <linux/sched.h>
 #include <linux/slab.h>
 
 #include "spi.h"
 
+#define AD7683_SAMPLE_BYTES 2U
+
 static struct ad7683_controller controller;
 static struct spi_device *ad7683_device;
-static struct ad7683_protocol protocol = {
-	.probe_result = -EINPROGRESS,
-};
+static struct ad7683_protocol protocol;
 
 static bool force_queue;
 module_param(force_queue, bool, 0444);
@@ -20,12 +22,15 @@ static int ad7683_spi_transfer_one(struct spi_controller *ctlr,
 				   struct spi_transfer *tfr)
 {
 	u8 *rx = tfr->rx_buf;
+	u16 sample;
 
-	if (tfr->tx_buf || !rx || tfr->len != 2)
+	if (tfr->tx_buf || !rx || tfr->len != AD7683_SAMPLE_BYTES)
 		return -EINVAL;
 
-	rx[0] = 0x12;
-	rx[1] = 0x34;
+	sample = controller.next_sample;
+	rx[0] = sample >> 8;
+	rx[1] = sample & 0xff;
+	controller.next_sample = (u16)(sample + 1);
 
 	return 0;
 }
@@ -53,6 +58,7 @@ static int ad7683_spi_controller_init(void)
 	ctlr->max_speed_hz = 1000000;
 	ctlr->transfer_one = ad7683_spi_transfer_one;
 	ctlr->must_async = force_queue;
+	controller.next_sample = 0;
 
 	ret = spi_register_controller(ctlr);
 	if (ret)
@@ -73,56 +79,48 @@ static void ad7683_spi_controller_exit(void)
 {
 	spi_unregister_controller(controller.ctlr);
 	root_device_unregister(controller.parent);
+	controller.ctlr = NULL;
+	controller.parent = NULL;
 }
 
-static int ad7683_probe(struct spi_device *spi)
+/*
+ * Стенд передаёт 16 полезных битов в двух байтах. Для всех 24 тактов
+ * с рисунка 2 даташита понадобились бы три байта при 8-битных словах.
+ */
+int ad7683_read_sample(u16 *sample)
 {
-	struct spi_message msg, short_msg;
-	/*
-	Результат занимает 16 бит, а полный обмен на рисунке занимает 24 такта. 
-	Если контроллер сохраняет по одному биту за такт, для записи всех 24 позиций нужны 3 байта.
-	*/
-	struct spi_transfer trf = { .len = 2 };
-	struct spi_transfer short_trf = { .len = 1 };
-	u8 *bytes;
-	u16 value;
+	u8 *bytes = protocol.rx_buf;
+	struct spi_transfer trf = {
+		.rx_buf = bytes,
+		.len = AD7683_SAMPLE_BYTES,
+	};
+	struct spi_message msg;
 	int ret;
 
-	if (spi->controller != controller.ctlr)
+	if (!ad7683_device)
 		return -ENODEV;
 
-	bytes = kmalloc(trf.len, GFP_KERNEL);
-	if (!bytes) {
-		ret = -ENOMEM;
-		goto out_free;
-	}
-
-	trf.rx_buf = bytes;
 	spi_message_init(&msg);
 	spi_message_add_tail(&trf, &msg);
 
-	ret = spi_sync(spi, &msg);
-	if (ret || msg.actual_length != trf.len) {
-		dev_err(&spi->dev, "2-byte RX test: ret=%d, actual_length=%u\n",
-			ret, msg.actual_length);
-		if (!ret)
-			ret = -EIO;
-		goto out_free;
-	}
+	ret = spi_sync(ad7683_device, &msg);
+	if (ret)
+		return ret;
+	if (msg.actual_length != trf.len)
+		return -EIO;
 
-	value = ((u16)bytes[0] << 8) | bytes[1];
-	if (value != 0x1234) {
-		dev_err(&spi->dev,
-			"2-byte RX test: expected 0x1234, got 0x%04x\n", value);
-		ret = -EIO;
-		goto out_free;
-	}
-	dev_info(
-		&spi->dev,
-		"2-byte RX test passed: ret=%d, actual_length=%u, value=0x%04x\n",
-		ret, msg.actual_length, value);
+	*sample = ((u16)bytes[0] << 8) | bytes[1];
+	return 0;
+}
 
-	short_trf.rx_buf = bytes;
+static int ad7683_spi_selftest(struct spi_device *spi)
+{
+	struct spi_message short_msg;
+	struct spi_transfer short_trf = { .rx_buf = protocol.rx_buf, .len = 1 };
+	unsigned int expected;
+	u16 value;
+	int ret;
+
 	spi_message_init(&short_msg);
 	spi_message_add_tail(&short_trf, &short_msg);
 
@@ -131,17 +129,39 @@ static int ad7683_probe(struct spi_device *spi)
 		dev_err(&spi->dev,
 			"1-byte RX test: expected -EINVAL and 0 bytes, got ret=%d, actual_length=%u\n",
 			ret, short_msg.actual_length);
-		ret = -EIO;
-		goto out_free;
+		return -EIO;
 	}
 	dev_info(&spi->dev, "1-byte RX test passed: ret=%d, actual_length=%u\n",
 		 ret, short_msg.actual_length);
-	ret = 0;
 
-out_free:
-	kfree(bytes);
-	protocol.probe_result = ret;
-	return ret;
+	/* The rejected transfer must leave the first sample at zero. */
+	for (expected = 0; expected <= U16_MAX + 1U; expected++) {
+		ret = ad7683_read_sample(&value);
+		if (ret) {
+			dev_err(&spi->dev, "Sawtooth test: read %u failed: %d\n",
+				expected, ret);
+			return ret;
+		}
+		if (value != (u16)expected) {
+			dev_err(&spi->dev,
+				"Sawtooth test: read %u expected %u, got %u\n",
+				expected, (u16)expected, value);
+			return -EIO;
+		}
+		cond_resched();
+	}
+	dev_info(&spi->dev,
+		 "Sawtooth test passed: %u samples, step +1, wrap to 0\n",
+		 expected);
+	return 0;
+}
+
+static int ad7683_probe(struct spi_device *spi)
+{
+	if (spi->controller != controller.ctlr)
+		return -ENODEV;
+
+	return 0;
 }
 
 static void ad7683_remove(struct spi_device *spi)
@@ -164,7 +184,7 @@ static struct spi_driver ad7683_driver = {
 	.id_table	= ad7683_id,
 };
 
-static int __init ad7683_spi_init(void)
+int ad7683_spi_start(void)
 {
 	struct spi_board_info info = {
 		.modalias = "ad7683",
@@ -172,13 +192,22 @@ static int __init ad7683_spi_init(void)
 		.mode = SPI_MODE_0,
 		.max_speed_hz = 1000000,
 	};
+	struct spi_device *spi;
 	struct device *dev;
+	bool bound;
 	int ret;
+
+	if (ad7683_device)
+		return -EBUSY;
+
+	protocol.rx_buf = kmalloc(AD7683_SAMPLE_BYTES, GFP_KERNEL);
+	if (!protocol.rx_buf)
+		return -ENOMEM;
 
 	ret = ad7683_spi_controller_init();
 	if (ret < 0) {
 		pr_err("ad7683_spi: controller init error: %d\n", ret);
-		return ret;
+		goto err_buffer;
 	}
 
 	ret = spi_register_driver(&ad7683_driver);
@@ -187,43 +216,74 @@ static int __init ad7683_spi_init(void)
 		goto err_controller;
 	}
 
-	ad7683_device = spi_new_device(controller.ctlr, &info);
-	if (!ad7683_device) {
+	spi = spi_new_device(controller.ctlr, &info);
+	if (!spi) {
 		pr_err("ad7683_spi: could not create SPI device\n");
 		ret = -ENODEV;
 		goto err_driver;
 	}
 
-	dev = &ad7683_device->dev;
+	dev = &spi->dev;
 	device_lock(dev);
-	ret = protocol.probe_result;
-	if (ret == -EINPROGRESS ||
-	    (!ret && (dev->driver != &ad7683_driver.driver ||
-		      !device_is_bound(dev))))
-		ret = -ENODEV;
+	bound = dev->driver == &ad7683_driver.driver && device_is_bound(dev);
 	device_unlock(dev);
-	if (ret) {
-		dev_err(dev, "ad7683_spi: probe or binding failed: %d\n", ret);
+	if (!bound) {
+		dev_err(dev, "ad7683_spi: SPI protocol driver did not bind\n");
+		ret = -ENODEV;
 		goto err_device;
 	}
 
-	pr_info("ad7683_spi loaded successfully\n");
+	ad7683_device = spi;
 	return 0;
 
 err_device:
-	spi_unregister_device(ad7683_device);
+	spi_unregister_device(spi);
 err_driver:
 	spi_unregister_driver(&ad7683_driver);
 err_controller:
 	ad7683_spi_controller_exit();
+err_buffer:
+	kfree(protocol.rx_buf);
+	protocol.rx_buf = NULL;
 	return ret;
+}
+
+void ad7683_spi_stop(void)
+{
+	struct spi_device *spi = ad7683_device;
+
+	if (!spi)
+		return;
+
+	ad7683_device = NULL;
+	spi_unregister_device(spi);
+	spi_unregister_driver(&ad7683_driver);
+	ad7683_spi_controller_exit();
+	kfree(protocol.rx_buf);
+	protocol.rx_buf = NULL;
+}
+
+static int __init ad7683_spi_init(void)
+{
+	int ret;
+
+	ret = ad7683_spi_start();
+	if (ret)
+		return ret;
+
+	ret = ad7683_spi_selftest(ad7683_device);
+	if (ret) {
+		ad7683_spi_stop();
+		return ret;
+	}
+
+	pr_info("ad7683_spi loaded successfully\n");
+	return 0;
 }
 
 static void __exit ad7683_spi_exit(void)
 {
-	spi_unregister_device(ad7683_device);
-	spi_unregister_driver(&ad7683_driver);
-	ad7683_spi_controller_exit();
+	ad7683_spi_stop();
 	pr_info("ad7683_spi unloaded\n");
 }
 
