@@ -6,12 +6,29 @@
 #include <linux/timer.h>
 
 #include "device.h"
+#include "spi.h"
+
+static bool use_spi;
+module_param(use_spi, bool, 0444);
+MODULE_PARM_DESC(use_spi, "Enable the virtual SPI sample source");
 
 static int __init virtual_ad7683_init(void)
 {
-	int ret = ad7683_device_init();
+	int ret;
+
+	if (use_spi) {
+		ret = ad7683_spi_start();
+		if (ret) {
+			pr_err("ad7683: SPI source init error: %d\n", ret);
+			return ret;
+		}
+	}
+
+	ret = ad7683_device_init();
 	if (ret < 0) {
 		pr_err("ad7683: init error: %d\n", ret);
+		if (use_spi)
+			ad7683_spi_stop();
 		return ret;
 	}
 
@@ -22,6 +39,8 @@ static int __init virtual_ad7683_init(void)
 static void __exit virtual_ad7683_exit(void)
 {
 	ad7683_device_exit();
+	if (use_spi)
+		ad7683_spi_stop();
 	pr_info("virtual_ad7683 unloaded\n");
 }
 

@@ -113,6 +113,7 @@ int ad7683_read_sample(u16 *sample)
 	return 0;
 }
 
+#ifdef AD7683_SPI_STAND
 static int ad7683_spi_selftest(struct spi_device *spi)
 {
 	struct spi_message short_msg;
@@ -155,6 +156,7 @@ static int ad7683_spi_selftest(struct spi_device *spi)
 		 expected);
 	return 0;
 }
+#endif
 
 static int ad7683_probe(struct spi_device *spi)
 {
@@ -172,7 +174,6 @@ static const struct spi_device_id ad7683_id[] = {
 	{ "ad7683", 0 },
 	{ }
 };
-MODULE_DEVICE_TABLE(spi, ad7683_id);
 
 static struct spi_driver ad7683_driver = {
 	.driver = {
@@ -263,6 +264,7 @@ void ad7683_spi_stop(void)
 	protocol.rx_buf = NULL;
 }
 
+#ifdef AD7683_SPI_STAND
 static int __init ad7683_spi_init(void)
 {
 	int ret;
@@ -290,7 +292,9 @@ static void __exit ad7683_spi_exit(void)
 module_init(ad7683_spi_init);
 module_exit(ad7683_spi_exit);
 
+MODULE_DEVICE_TABLE(spi, ad7683_id);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Timofey Zaika");
 MODULE_DESCRIPTION("Virtual AD7683 SPI controller stand");
 MODULE_VERSION("1.0");
+#endif
