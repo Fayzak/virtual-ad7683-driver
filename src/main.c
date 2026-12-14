@@ -24,7 +24,7 @@ static int __init virtual_ad7683_init(void)
 		}
 	}
 
-	ret = ad7683_device_init();
+	ret = ad7683_device_init(use_spi);
 	if (ret < 0) {
 		pr_err("ad7683: init error: %d\n", ret);
 		if (use_spi)

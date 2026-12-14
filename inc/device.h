@@ -10,6 +10,7 @@
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include "client.h"
 
@@ -43,6 +44,7 @@ struct ad7683_device {
 
 	u32 sample_rate;
 	struct mutex config_lock;
+	bool sampling_enabled; /* protected by config_lock */
 
 	spinlock_t clients_spinlock;
 	struct list_head clients;
@@ -50,6 +52,10 @@ struct ad7683_device {
 
 	atomic64_t samples_generated;
 	u16 next_sample;
+
+	bool use_spi;
+	struct work_struct sample_work;
+	atomic_t sample_busy;
 };
 
 struct device_stats {
@@ -60,7 +66,7 @@ struct device_stats {
 };
 
 struct device_stats *ad7683_get_stats(void);
-int ad7683_device_init(void);
+int ad7683_device_init(bool use_spi);
 void ad7683_device_exit(void);
 u32 ad7683_get_sample_rate(void);
 int ad7683_set_sample_rate(u32 rate);

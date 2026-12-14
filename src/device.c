@@ -5,6 +5,7 @@
 #include <linux/uaccess.h>
 
 #include "client.h"
+#include "spi.h"
 
 #include "device.h"
 #include "params.h"
@@ -33,17 +34,46 @@ static u16 generate_sample(struct ad7683_device *dev)
 	return sample;
 }
 
+static void ad7683_sample_work(struct work_struct *work)
+{
+	struct ad7683_device *dev =
+		container_of(work, struct ad7683_device, sample_work);
+	u16 sample;
+	int ret;
+
+	ret = ad7683_read_sample(&sample);
+	if (ret)
+		dev_err_ratelimited(dev->device, "SPI sample read failed: %d\n", ret);
+	else
+		ad7683_publish_sample(dev, sample);
+
+	atomic_set_release(&dev->sample_busy, 0);
+}
+
 // Devfs
 static enum hrtimer_restart timer_callback(struct hrtimer *timer)
 {
 	struct ad7683_device *dev =
 		container_of(timer, struct ad7683_device, timer);
-	u16 sample = generate_sample(dev);
 
-	ad7683_publish_sample(dev, sample);
+	if (dev->use_spi) {
+		if (atomic_cmpxchg(&dev->sample_busy, 0, 1) == 0)
+			schedule_work(&dev->sample_work);
+	} else {
+		ad7683_publish_sample(dev, generate_sample(dev));
+	}
 
 	hrtimer_forward_now(timer, dev->sample_period);
 	return HRTIMER_RESTART;
+}
+
+static void ad7683_stop_sampling(struct ad7683_device *dev)
+{
+	mutex_lock(&dev->config_lock);
+	dev->sampling_enabled = false;
+	hrtimer_cancel(&dev->timer);
+	mutex_unlock(&dev->config_lock);
+	cancel_work_sync(&dev->sample_work);
 }
 
 static int device_open(struct inode *inode, struct file *file)
@@ -133,11 +163,15 @@ int ad7683_set_sample_rate(u32 rate)
 		return DEV_INVALID;
 
 	mutex_lock(&driver_device.config_lock);
-	hrtimer_cancel(&driver_device.timer);
+	if (driver_device.sampling_enabled) {
+		hrtimer_cancel(&driver_device.timer);
+		flush_work(&driver_device.sample_work);
+	}
 	driver_device.sample_rate = rate;
 	driver_device.sample_period = ns_to_ktime(NSEC_PER_SEC / rate);
-	hrtimer_start(&driver_device.timer, driver_device.sample_period,
-		      HRTIMER_MODE_REL);
+	if (driver_device.sampling_enabled)
+		hrtimer_start(&driver_device.timer, driver_device.sample_period,
+			      HRTIMER_MODE_REL);
 	mutex_unlock(&driver_device.config_lock);
 
 	return DEV_OK;
@@ -203,10 +237,14 @@ struct device_stats *ad7683_get_stats(void)
 	return ERR_PTR(DEV_BUSY);
 }
 
-int ad7683_device_init(void)
+int ad7683_device_init(bool use_spi)
 {
 	int ret;
 
+	driver_device.use_spi = use_spi;
+	driver_device.sampling_enabled = false;
+	INIT_WORK(&driver_device.sample_work, ad7683_sample_work);
+	atomic_set(&driver_device.sample_busy, 0);
 	mutex_init(&driver_device.config_lock);
 	spin_lock_init(&driver_device.clients_spinlock);
 	INIT_LIST_HEAD(&driver_device.clients);
@@ -247,13 +285,15 @@ int ad7683_device_init(void)
 		goto err_class;
 	}
 
+	ret = ad7683_params_init(driver_device.device);
+	if (ret)
+		goto err_device;
+
+	mutex_lock(&driver_device.config_lock);
+	driver_device.sampling_enabled = true;
 	hrtimer_start(&driver_device.timer, driver_device.sample_period,
 		      HRTIMER_MODE_REL);
-	ret = ad7683_params_init(driver_device.device);
-	if (ret) {
-		hrtimer_cancel(&driver_device.timer);
-		goto err_device;
-	}
+	mutex_unlock(&driver_device.config_lock);
 
 	return DEV_OK;
 
@@ -272,7 +312,7 @@ err_region:
 void ad7683_device_exit(void)
 {
 	ad7683_params_exit(driver_device.device);
-	hrtimer_cancel(&driver_device.timer);
+	ad7683_stop_sampling(&driver_device);
 	device_destroy(driver_device.class, driver_device.devno);
 	class_destroy(driver_device.class);
 	cdev_del(&driver_device.cdev);

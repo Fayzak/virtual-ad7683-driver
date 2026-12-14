@@ -179,6 +179,7 @@ static struct spi_driver ad7683_driver = {
 	.driver = {
 		.name = "ad7683",
 		.probe_type = PROBE_FORCE_SYNCHRONOUS,
+		.suppress_bind_attrs = true,
 	},
 	.probe		= ad7683_probe,
 	.remove		= ad7683_remove,
