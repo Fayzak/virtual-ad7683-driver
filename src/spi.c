@@ -1,8 +1,5 @@
 #include <linux/err.h>
-#include <linux/init.h>
-#include <linux/limits.h>
 #include <linux/module.h>
-#include <linux/sched.h>
 #include <linux/slab.h>
 
 #include "spi.h"
@@ -113,51 +110,6 @@ int ad7683_read_sample(u16 *sample)
 	return 0;
 }
 
-#ifdef AD7683_SPI_STAND
-static int ad7683_spi_selftest(struct spi_device *spi)
-{
-	struct spi_message short_msg;
-	struct spi_transfer short_trf = { .rx_buf = protocol.rx_buf, .len = 1 };
-	unsigned int expected;
-	u16 value;
-	int ret;
-
-	spi_message_init(&short_msg);
-	spi_message_add_tail(&short_trf, &short_msg);
-
-	ret = spi_sync(spi, &short_msg);
-	if (ret != -EINVAL || short_msg.actual_length != 0) {
-		dev_err(&spi->dev,
-			"1-byte RX test: expected -EINVAL and 0 bytes, got ret=%d, actual_length=%u\n",
-			ret, short_msg.actual_length);
-		return -EIO;
-	}
-	dev_info(&spi->dev, "1-byte RX test passed: ret=%d, actual_length=%u\n",
-		 ret, short_msg.actual_length);
-
-	/* The rejected transfer must leave the first sample at zero. */
-	for (expected = 0; expected <= U16_MAX + 1U; expected++) {
-		ret = ad7683_read_sample(&value);
-		if (ret) {
-			dev_err(&spi->dev, "Sawtooth test: read %u failed: %d\n",
-				expected, ret);
-			return ret;
-		}
-		if (value != (u16)expected) {
-			dev_err(&spi->dev,
-				"Sawtooth test: read %u expected %u, got %u\n",
-				expected, (u16)expected, value);
-			return -EIO;
-		}
-		cond_resched();
-	}
-	dev_info(&spi->dev,
-		 "Sawtooth test passed: %u samples, step +1, wrap to 0\n",
-		 expected);
-	return 0;
-}
-#endif
-
 static int ad7683_probe(struct spi_device *spi)
 {
 	if (spi->controller != controller.ctlr)
@@ -264,38 +216,3 @@ void ad7683_spi_stop(void)
 	kfree(protocol.rx_buf);
 	protocol.rx_buf = NULL;
 }
-
-#ifdef AD7683_SPI_STAND
-static int __init ad7683_spi_init(void)
-{
-	int ret;
-
-	ret = ad7683_spi_start();
-	if (ret)
-		return ret;
-
-	ret = ad7683_spi_selftest(ad7683_device);
-	if (ret) {
-		ad7683_spi_stop();
-		return ret;
-	}
-
-	pr_info("ad7683_spi loaded successfully\n");
-	return 0;
-}
-
-static void __exit ad7683_spi_exit(void)
-{
-	ad7683_spi_stop();
-	pr_info("ad7683_spi unloaded\n");
-}
-
-module_init(ad7683_spi_init);
-module_exit(ad7683_spi_exit);
-
-MODULE_DEVICE_TABLE(spi, ad7683_id);
-MODULE_LICENSE("GPL");
-MODULE_AUTHOR("Timofey Zaika");
-MODULE_DESCRIPTION("Virtual AD7683 SPI controller stand");
-MODULE_VERSION("1.0");
-#endif
