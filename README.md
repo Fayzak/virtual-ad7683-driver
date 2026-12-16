@@ -4,6 +4,21 @@ A Linux character-device driver that simulates a 16-bit ADC with a sawtooth sign
 
 Each separate `open()` creates a client with its own 10,000-sample ring buffer. Full buffers drop new samples. The default sample rate is 10,000 Hz; the configurable range is 1–100,000 Hz.
 
+## Sample sources
+
+One module, `virtual-ad7683.ko`, supports two sources selected at load time:
+
+| Parameter | How samples are produced |
+| --- | --- |
+| `use_spi=0` (default) | The timer generates the sawtooth and publishes each sample directly. |
+| `use_spi=1` | The timer schedules work that reads a sample with `spi_sync()`. The Linux SPI core calls the virtual controller, which generates the sawtooth. |
+
+![Two paths from the timer to /dev/ad7683: a local generator and a virtual controller reached through the Linux SPI core](doc/spi-layers.svg)
+
+Both modes use the same client buffers and `/dev/ad7683` interface. The SPI mode runs without hardware. The controller returns two bytes per sample, most significant byte first. This models the 16-bit value; it does not reproduce the real AD7683 wire timing or full frame.
+
+In SPI mode, the configured rate sets how often the timer attempts to schedule a read. If a read is already pending or running, the next tick is skipped. Use `samples_generated` in `/proc/ad7683` to measure the actual rate.
+
 ## Per-open buffering
 
 A buffer belongs to an independent `open()`, not to a process ID. Two processes
@@ -14,13 +29,15 @@ child opens the device separately.
 
 ## Build and load
 
-Requires a C compiler, Make, and kernel headers matching the target kernel. Tested with Linux 6.12.
+Requires a C compiler, Make, and matching headers for the target kernel, Linux 6.12.107, with `CONFIG_SPI` enabled.
 
 ```bash
 make build
-sudo insmod ./virtual-ad7683.ko
+sudo insmod ./virtual-ad7683.ko use_spi=0
 ls -l /dev/ad7683
 ```
+
+To switch sources, close all clients and unload the module first. Load it with `sudo insmod ./virtual-ad7683.ko use_spi=1` for the virtual SPI path. Add `force_queue=1` to exercise the SPI core's queued path. The worker waits for the result in either case.
 
 For a custom kernel:
 
@@ -126,4 +143,4 @@ Run after loading the module, with no other device clients active:
 sudo python3 test/read_clients.py
 ```
 
-The script checks client registration, sysfs, ioctl, reads after CLEAR, and proc statistics. It also starts two separate processes that each open the device and verifies independent read counters. It prints a compact PASS/FAIL report, restores the original rate, and closes its clients.
+Run the same script in both modes. It checks client registration, sysfs, ioctl, reads after CLEAR, and proc statistics. It verifies independent read counters for two processes and checks that the sawtooth advances by one and wraps from `65535` to `0` without buffer overruns. It prints a PASS/FAIL report, restores the original rate, and closes its clients.

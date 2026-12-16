@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="624" viewBox="0 0 860 624"
+     role="img" aria-labelledby="title description">
+  <title id="title">Два источника отсчётов в virtual-ad7683.ko</title>
+  <desc id="description">При use_spi=0 таймер сам генерирует отсчёт. При use_spi=1
+    таймер планирует рабочую функцию, которая вызывает spi_sync и получает два
+    байта от виртуального контроллера через SPI core. Готовые отсчёты в обоих
+    случаях попадают в те же буферы клиентов и читаются из /dev/ad7683.</desc>
+  <defs>
+    <style>
+      text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #0f172a; }
+      .title { font-size: 24px; font-weight: bold; }
+      .label { font-size: 16px; font-weight: bold; }
+      .small { font-size: 13px; }
+      .muted { fill: #334155; }
+      .module { fill: #f1f5f9; stroke: #94a3b8; }
+      .node { fill: #fff; stroke: #94a3b8; }
+      .local { fill: #ecfdf5; stroke: #5da889; }
+      .spi { fill: #eff6ff; stroke: #7da2d5; }
+    </style>
+  </defs>
+
+  <rect width="860" height="624" fill="#fff"/>
+  <text class="title" x="30" y="39">От таймера до /dev/ad7683</text>
+
+  <rect class="module" x="28" y="64" width="533" height="484" rx="14"/>
+  <text class="label" x="48" y="92">virtual-ad7683.ko</text>
+
+  <rect class="node" x="158" y="110" width="273" height="57" rx="9"/>
+  <text class="label" x="294" y="134" text-anchor="middle">hrtimer · timer_callback()</text>
+  <text class="small muted" x="294" y="153" text-anchor="middle">Период задаёт sample_rate</text>
+
+  <line x1="294" y1="167" x2="294" y2="191" stroke="#334155" stroke-width="1.7"/>
+  <line x1="150" y1="191" x2="421" y2="191" stroke="#334155" stroke-width="1.7"/>
+  <line x1="150" y1="190" x2="150" y2="222" stroke="#334155" stroke-width="1.7"/>
+  <line x1="421" y1="190" x2="421" y2="222" stroke="#334155" stroke-width="1.7"/>
+  <path d="M145 222h10l-5 8z M416 222h10l-5 8z" fill="#334155"/>
+  <text class="small" x="159" y="214">use_spi=0</text>
+  <text class="small" x="430" y="214">use_spi=1</text>
+
+  <rect class="local" x="48" y="230" width="204" height="74" rx="9"/>
+  <text class="label" x="150" y="257" text-anchor="middle">generate_sample()</text>
+  <text class="small" x="150" y="282" text-anchor="middle">Пила: 0 … 65535 → 0</text>
+
+  <rect class="spi" x="302" y="230" width="238" height="74" rx="9"/>
+  <text class="label" x="421" y="252" text-anchor="middle">Рабочая функция</text>
+  <text class="small" x="421" y="272" text-anchor="middle">ad7683_read_sample()</text>
+  <text class="small" x="421" y="291" text-anchor="middle">Драйвер протокола · spiN.0</text>
+
+  <rect class="spi" x="302" y="352" width="238" height="74" rx="9"/>
+  <text class="label" x="421" y="374" text-anchor="middle">Виртуальный контроллер</text>
+  <text class="small" x="421" y="394" text-anchor="middle">transfer_one() генерирует пилу</text>
+  <text class="small" x="421" y="414" text-anchor="middle">RX: 2 байта, старший первым</text>
+
+  <rect class="spi" x="600" y="230" width="232" height="196" rx="9"/>
+  <text class="label" x="620" y="254">SPI core · ядро Linux</text>
+  <text class="small" x="620" y="280">spi_sync(): запрос и результат</text>
+  <text class="small" x="620" y="307">Прямой путь или очередь</text>
+  <text class="small" x="620" y="326">force_queue=1: через очередь</text>
+  <path d="M620 344h192" stroke="#7da2d5"/>
+  <text class="small" x="620" y="370">Вызов transfer_one()</text>
+  <text class="small" x="620" y="390">и завершение передачи</text>
+  <text class="small muted" x="620" y="413">Физической шины нет</text>
+  <line x1="548" y1="275" x2="592" y2="275" stroke="#334155" stroke-width="1.7"/>
+  <line x1="548" y1="383" x2="592" y2="383" stroke="#334155" stroke-width="1.7"/>
+  <path d="M540 275l8-5v10z M600 275l-8-5v10z M540 383l8-5v10z M600 383l-8-5v10z"
+        fill="#334155"/>
+
+  <line x1="150" y1="304" x2="150" y2="440" stroke="#334155" stroke-width="1.7"/>
+  <line x1="325" y1="304" x2="325" y2="329" stroke="#334155" stroke-width="1.7"/>
+  <line x1="270" y1="328" x2="325" y2="328" stroke="#334155" stroke-width="1.7"/>
+  <line x1="270" y1="327" x2="270" y2="440" stroke="#334155" stroke-width="1.7"/>
+  <path d="M145 440h10l-5 8z M265 440h10l-5 8z" fill="#334155"/>
+  <text class="small muted" x="158" y="400">u16</text>
+  <text class="small muted" x="279" y="342">u16 при успехе</text>
+
+  <rect class="local" x="61" y="448" width="466" height="81" rx="9"/>
+  <text class="label" x="294" y="473" text-anchor="middle">ad7683_publish_sample()</text>
+  <text class="small" x="294" y="493" text-anchor="middle">Готовый отсчёт → кольцо каждого открытого клиента</text>
+  <text class="small" x="294" y="513" text-anchor="middle">/dev/ad7683 · read() читает из кольца</text>
+
+  <line x1="294" y1="529" x2="294" y2="563" stroke="#334155" stroke-width="1.7"/>
+  <path d="M289 563h10l-5 8z" fill="#334155"/>
+  <rect class="node" x="61" y="571" width="466" height="36" rx="9"/>
+  <text class="label" x="294" y="594" text-anchor="middle">Приложение получает отсчёты u16</text>
+</svg>
